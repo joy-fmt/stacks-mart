@@ -291,3 +291,99 @@
     )
   )
 )
+
+;; Finalize auction with winner determination and payment processing
+(define-public (end-auction (product-id uint))
+  (let (
+      (product (unwrap! (map-get? Products product-id) (err err-listing-not-found)))
+      (auction (unwrap! (map-get? Auctions product-id) (err err-no-active-auction)))
+      (brand (get brand product))
+    )
+    (if (and
+        (get is-active auction)
+        (>= stacks-block-height (get end-block auction))
+      )
+      (match (get highest-bidder auction)
+        winner (let (
+            (bid-amount (get highest-bid auction))
+            (fee (/ (* bid-amount (var-get platform-fee)) u1000))
+            (fee-transfer (stx-transfer? fee contract-owner contract-owner))
+            (payment-transfer (stx-transfer? (- bid-amount fee) contract-owner brand))
+          )
+          (if (and (is-ok fee-transfer) (is-ok payment-transfer))
+            (begin
+              (map-set Products product-id (merge product { available: false }))
+              (ok (map-set Auctions product-id (merge auction { is-active: false })))
+            )
+            (err err-transfer-failed)
+          )
+        )
+        (err err-no-active-auction)
+      )
+      (if (not (get is-active auction))
+        (err err-auction-ended)
+        (err err-auction-ended)
+      )
+    )
+  )
+)
+
+;; COMMUNITY REVIEW SYSTEM
+
+;; Submit product review with rating and detailed feedback
+(define-public (add-review
+    (product-id uint)
+    (rating uint)
+    (comment (string-ascii 200))
+  )
+  (let (
+      (product (unwrap! (map-get? Products product-id) (err err-listing-not-found)))
+      (comment-length (len comment))
+    )
+    (if (is-some (map-get? Products product-id))
+      (if (>= comment-length min-description-length)
+        (if (<= rating u5)
+          (ok (map-set Reviews {
+            product-id: product-id,
+            reviewer: tx-sender,
+          } {
+            rating: rating,
+            comment: comment,
+            timestamp: stacks-block-height,
+          }))
+          (err err-invalid-rating)
+        )
+        (err err-empty-description)
+      )
+      (err err-listing-not-found)
+    )
+  )
+)
+
+;; PUBLIC DATA ACCESS LAYER
+
+;; Retrieve complete product information
+(define-read-only (get-product (product-id uint))
+  (ok (map-get? Products product-id))
+)
+
+;; Access brand registration details
+(define-read-only (get-brand (brand principal))
+  (ok (map-get? Brands brand))
+)
+
+;; Fetch specific product review
+(define-read-only (get-review
+    (product-id uint)
+    (reviewer principal)
+  )
+  (ok (map-get? Reviews {
+    product-id: product-id,
+    reviewer: reviewer,
+  }))
+)
+
+;; Query auction status and bidding information
+(define-read-only (get-auction (product-id uint))
+  (ok (map-get? Auctions product-id))
+)
