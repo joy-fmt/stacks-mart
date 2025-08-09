@@ -95,3 +95,98 @@
 
 ;; Global product identifier counter
 (define-data-var product-counter uint u0)
+
+;; BRAND MANAGEMENT SYSTEM
+
+;; Register new merchant brand identity
+(define-public (register-brand (name (string-ascii 50)))
+  (let ((brand-data {
+      name: name,
+      verified: false,
+      created-at: stacks-block-height,
+    }))
+    (ok (map-set Brands tx-sender brand-data))
+  )
+)
+
+;; Administrative brand verification (platform owner exclusive)
+(define-public (verify-brand (brand principal))
+  (if (is-eq tx-sender contract-owner)
+    (let ((brand-data (unwrap! (map-get? Brands brand) (err err-not-brand-owner))))
+      (if (is-some (map-get? Brands brand))
+        (ok (map-set Brands brand (merge brand-data { verified: true })))
+        (err err-not-brand-owner)
+      )
+    )
+    (err err-owner-only)
+  )
+)
+
+;; DIRECT SALES MARKETPLACE
+
+;; Create new product listing with immediate availability
+(define-public (list-product
+    (name (string-ascii 100))
+    (description (string-ascii 500))
+    (price uint)
+  )
+  (let (
+      (brand (unwrap! (map-get? Brands tx-sender) (err err-not-brand-owner)))
+      (product-id (+ (var-get product-counter) u1))
+      (name-length (len name))
+      (description-length (len description))
+    )
+    ;; Input validation pipeline
+    (if (>= name-length min-name-length)
+      (if (>= description-length min-description-length)
+        (if (> price u0)
+          (begin
+            (var-set product-counter product-id)
+            (ok (map-set Products product-id {
+              brand: tx-sender,
+              name: name,
+              description: description,
+              price: price,
+              available: true,
+              created-at: stacks-block-height,
+              is-auction: false,
+            }))
+          )
+          (err err-invalid-price)
+        )
+        (err err-empty-description)
+      )
+      (err err-empty-name)
+    )
+  )
+)
+
+;; Execute instant product purchase with atomic settlement
+(define-public (purchase-product (product-id uint))
+  (let (
+      (product (unwrap! (map-get? Products product-id) (err err-listing-not-found)))
+      (price (get price product))
+      (brand (get brand product))
+      (fee (/ (* price (var-get platform-fee)) u1000))
+    )
+    (if (and
+        (get available product)
+        (not (get is-auction product))
+        (>= (stx-get-balance tx-sender) price)
+      )
+      (let (
+          (fee-transfer-result (stx-transfer? fee tx-sender contract-owner))
+          (payment-transfer-result (stx-transfer? (- price fee) tx-sender brand))
+        )
+        (if (and
+            (is-ok fee-transfer-result)
+            (is-ok payment-transfer-result)
+          )
+          (ok (map-set Products product-id (merge product { available: false })))
+          (err err-transfer-failed)
+        )
+      )
+      (err err-insufficient-funds)
+    )
+  )
+)
